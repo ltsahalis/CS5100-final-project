@@ -15,6 +15,7 @@ import os
 import pandas as pd
 import numpy as np
 from collections import Counter
+from sklearn.compose import ColumnTransformer
 
 # -------------------------
 # Section A: Data Loading
@@ -36,13 +37,37 @@ def load_data(path=None):
 
     Currently this function is left as a TODO for you to implement.
     """
-    # Helpful explicit error rather than returning None
-    # Students should implement the loading logic described above.
-    raise NotImplementedError(
-        "load_data() is not implemented. Please load 'student-mat-mini.csv' (repo root) "
-        "or 'datasets/student-mat-mini.csv' and return a pandas DataFrame. "
-        "See scripts/generate_mini_dataset.py for generating the mini CSV."
-    )
+    
+    if path is not None:
+        file = path
+    else:
+        for file in [
+            "student-mat-mini.csv",
+            "datasets/student-mat-mini.csv",
+            "datasets/student-mat.csv",
+            "student-mat.csv"
+        ]:
+            if os.path.exists(file):
+                break
+        else:
+            # Helpful explicit error rather than returning None
+            raise FileNotFoundError(
+                "Could not find dataset file, ensure at least one exists:\n"
+                "1. student-mat-mini.csv\n"
+                "2. datasets/student-mat-mini.csv\n"
+                "3. datasets/student-mat.csv\n"
+                "4. student-mat.csv"
+            )
+    
+        # Students should implement the loading logic described above.
+        with open(file, 'r') as f:
+            first_line = f.readline()
+        if ";" in first_line:
+            separator = ";"          # UCI full dataset
+        else:
+            separator = ","          # mini dataset
+    
+        return pd.read_csv(file, sep=separator)
 
 
 # -------------------------
@@ -55,8 +80,12 @@ def summary_stats():
 
     TODO: implement using load_data().
     """
-    raise NotImplementedError("summary_stats() not implemented. Compute mean_G3 and median_absences.")
-
+    df = load_data()
+    
+    return {
+        "mean_G3": df["G3"].mean(),
+        "median_absences": df["absences"].median()
+    }
 
 def compute_correlations():
     """
@@ -64,7 +93,8 @@ def compute_correlations():
 
     TODO: implement using load_data().
     """
-    raise NotImplementedError("compute_correlations() not implemented. Return df.corr(numeric_only=True).")
+    df = load_data()
+    return df.corr(numeric_only=True)
 
 
 def preprocess_data(df):
@@ -81,7 +111,36 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
-    raise NotImplementedError("preprocess_data(df) not implemented. See docstring for expected contract.")
+    processed_df = df.copy()
+    
+    # Create target column
+    processed_df['at_risk'] = (processed_df['G3'] < 10).astype(int)
+    
+    # Drop grade columns
+    processed_df.drop(columns=['G1', 'G2', 'G3'], inplace=True)
+    
+    # Impute
+    for col in processed_df.columns:
+        if not pd.api.types.is_numeric_dtype(processed_df[col]):
+            most_common = processed_df[col].mode()[0]
+            processed_df[col] = processed_df[col].fillna(most_common, inplace=True)
+        else:
+            median_value = processed_df[col].median()
+            processed_df[col].fillna(median_value, inplace=True)
+    
+    # Scale numeric columns to [0,1] range
+    for col in processed_df.select_dtypes(include=[np.number]).columns:
+        min = processed_df[col].min()
+        max = processed_df[col].max()
+        if max == min:
+            processed_df[col] = 0
+        else:
+            processed_df[col] = (processed_df[col] - min) / (max - min)
+    
+    # Encode categorical variables (one-hot)
+    processed_df = pd.get_dummies(processed_df, drop_first=True)
+        
+    return processed_df  
 
 
 # -------------------------
@@ -106,10 +165,13 @@ def train_gb_pipeline(X_train=None, y_train=None):
     # Intentionally bare-bones pipeline (not fitted) so students must build preprocessor + fit
     model = Pipeline([("classifier", GradientBoostingClassifier())])
     # The correct implementation should construct and include a named "preprocessor"
+    preprocessor = ColumnTransformer(transformers=[("all", "passthrough", X_train.columns)])
+    classifier = GradientBoostingClassifier(random_state=42)
+    pipeline = Pipeline(steps=[("preprocessor", preprocessor), ("classifier", classifier)])
+    
     # and call model.fit(X_train, y_train) before returning.
-    raise NotImplementedError(
-        "train_gb_pipeline() not implemented. Build a pipeline with a 'preprocessor' step and fit it."
-    )
+    pipeline.fit(X_train, y_train) 
+    return pipeline
 
 
 # -------------------------
@@ -126,11 +188,91 @@ class DecisionTree:
 
     def fit(self, X, y):
         """Student: implement recursive split building and store in self.tree"""
-        raise NotImplementedError("DecisionTree.fit not implemented (student task)")
+        if y is None or len(y) == 0:
+            raise ValueError("DecisionTree.fit error: empty labels")
+
+        if self.max_depth is not None and self.max_depth <= 0:
+            raise ValueError("DecisionTree.fit error: max_depth must be a positive integer or None")
+
+        X = np.asarray(X)
+        y = np.asarray(y)
+        self.tree = self._build(X, y, depth=0)
+
+    def _leaf(self, y):
+        return {"leaf": True, "prediction": Counter(y).most_common(1)[0][0]}
+
+    def _build(self, X, y, depth):
+        if self.max_depth is not None and depth >= self.max_depth:
+            return self._leaf(y)
+
+        if len(set(y)) == 1:
+            return {"leaf": True, "prediction": y[0]}
+
+        if len(X) < 2:
+            return self._leaf(y)
+
+        split = self.best_split(X, y)
+        if split is None:
+            return self._leaf(y)
+
+        mask = np.asarray(split["mask"], dtype=bool)
+        return {
+            "leaf": False,
+            "column": split["column"],
+            "cutoff": split["cutoff"],
+            "left": self._build(X[mask], y[mask], depth + 1),
+            "right": self._build(X[~mask], y[~mask], depth + 1),
+        }
 
     def predict(self, X):
         """Student: implement prediction traversal using self.tree"""
-        raise NotImplementedError("DecisionTree.predict not implemented (student task)")
+        if self.tree is None:
+            raise ValueError("DecisionTree.predict error: called before fit()")
+
+        X = np.asarray(X)
+        predictions = []
+        for i in range(len(X)):
+            node = self.tree
+            while not node["leaf"]:
+                if X[i, node["column"]] <= node["cutoff"]:
+                    node = node["left"]
+                else:
+                    node = node["right"]
+            predictions.append(node["prediction"])
+        return np.array(predictions)
+    
+    def gini(self, y):
+        """Compute Gini impurity for set of labels y."""
+        if len(y) == 0:
+            return 0.0
+        _, counts = np.unique(y, return_counts=True)
+        probabilities = counts / len(y)
+        return 1.0 - np.sum(probabilities ** 2)
+
+    def best_split(self, X, y):
+        """Find the best split for the data X, y using Gini impurity."""
+        n_rows, n_columns = X.shape
+        parent = self.gini(y)
+        best_gain = 0.0
+        best = None
+
+        for column in range(n_columns):
+            values = np.unique(X[:, column])
+            for cutoff in values[:-1]:
+                mask = X[:, column] <= cutoff
+                if mask.all() or not mask.any():
+                    continue
+                n_left = np.sum(mask)
+                n_right = n_rows - n_left
+                weighted = (n_left / n_rows) * self.gini(y[mask]) + (n_right / n_rows) * self.gini(y[~mask])
+                gain = parent - weighted
+                if gain > best_gain:
+                    best_gain = gain
+                    best = {"column": column, "cutoff": cutoff, "mask": mask}
+
+        return best
+        
+        
 
 
 class RandomForest:
@@ -149,8 +291,20 @@ class RandomForest:
 
     def fit(self, X, y):
         """Student: implement bagging + DecisionTree training"""
-        raise NotImplementedError("RandomForest.fit not implemented (student task)")
+        if self.sample_size is None:
+            self.sample_size = len(X)
+
+        np.random.seed(self.random_state)
+        self.trees = []
+        for _ in range(self.n_estimators):
+            indices = np.random.choice(len(X), size=self.sample_size, replace=True)
+            X_sample = X[indices]
+            y_sample = y[indices]
+            tree = DecisionTree(max_depth=self.max_depth)
+            tree.fit(X_sample, y_sample)
+            self.trees.append(tree)
 
     def predict(self, X):
         """Student: implement majority-vote across self.trees"""
-        raise NotImplementedError("RandomForest.predict not implemented (student task)")
+        predictions = np.array([tree.predict(X) for tree in self.trees])
+        return np.apply_along_axis(lambda x: np.bincount(x.astype(int)).argmax(), axis=0, arr=predictions)
